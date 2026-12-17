@@ -131,28 +131,35 @@ fetch('./assets/lightmaps.json').then(r => r.json()).then(scales => {
     if (params.has('test')) runTest();
     window.__viewer = { ready: true, quality, cams: Object.keys(cams), meshes: walkable.length + solid.length,
       state: () => ({ x: +pos.x.toFixed(2), y: +pos.y.toFixed(2), z: +pos.z.toFixed(2), yaw: +yaw.toFixed(2), boost: +boost.toFixed(2) }),
-      set: (x, z, y_aw) => { pos.set(x, pos.y, z); if (y_aw !== undefined) yaw = tyaw = y_aw; settle(true); },
-      look: (p) => { pitch = tpitch = p; }, view: v => setView(v), mode: () => mode,
+      set: (x, z, y_aw) => { pos.set(x, pos.y, z); if (y_aw !== undefined) yaw = myaw = tyaw = y_aw; settle(true); },
+      look: (p) => { pitch = mpitch = tpitch = p; }, view: v => setView(v), mode: () => mode,
+      raw: () => ({ yaw, pitch, tyaw, tpitch, th: TOP.th, tth: TOP.tth }), frame: (now) => frame(now),
+      manual: () => renderer.setAnimationLoop(null),
+      hide: src => { const re = new RegExp(src); let n = 0; scene.traverse(o => { if (o.isMesh && re.test(o.name)) { o.visible = false; n++; } }); return n; },   // test: hide parts (plants) by name
+      turnBy: d => { yaw = myaw = tyaw = yaw + d; }, orbitBy: d => { TOP.th = TOP.mth = TOP.tth = TOP.th + d; },   // test: exact tiny camera turns          // test harness drives frame(now) with simulated time
+      press: (x, y) => { const e = { clientX: x, clientY: y, pointerId: 1 }; el.dispatchEvent(new PointerEvent('pointerdown', { ...e, bubbles: true })); },
+      drag: (x, y) => el.dispatchEvent(new PointerEvent('pointermove', { clientX: x, clientY: y, pointerId: 1, bubbles: true })),
+      release: (x, y) => el.dispatchEvent(new PointerEvent('pointerup', { clientX: x, clientY: y, pointerId: 1, bubbles: true })),
       step: (fwd, side, dt = 1 / 60) => { const sy = Math.sin(yaw), cy = Math.cos(yaw); move((-sy * fwd + cy * side) * dt, (-cy * fwd - sy * side) * dt); settle(false, dt); } };   // test hook: one walking frame
   }, e => { if (e.total) document.getElementById('loadb').style.width = Math.max(2, e.loaded / e.total * 100) + '%'; },
      err => { document.getElementById('loadt').textContent = 'Could not load the model.'; console.error(err); });
 });
 
 // ---- look state ----
-let yaw = 0, pitch = 0, tyaw = 0, tpitch = 0, fov = FOV0;      // t* = where the finger says; the camera eases there (no jitter)
+let yaw = 0, pitch = 0, myaw = 0, mpitch = 0, tyaw = 0, tpitch = 0, fov = FOV0;      // t* = where the finger says; the camera eases there (no jitter)
 const pos = new THREE.Vector3();
 let mode = 'walk', trans = null;
-const TOP = { c: new THREE.Vector3(3.05, 0.75, 2.5), th: 2.7, ph: 0.62, tth: 2.7, tph: 0.62, r: 12, cutY: 3.05 };   // orbit around the room, roof cut off
+const TOP = { c: new THREE.Vector3(3.05, 0.75, 2.5), th: 2.7, ph: 0.62, mth: 2.7, mph: 0.62, tth: 2.7, tph: 0.62, r: 12, cutY: 3.05 };   // orbit around the room, roof cut off
 function goTo(k) {
   const c = cams[k]; if (!c) return;
   pos.copy(c.p);
   const d = new THREE.Vector3(0, 0, -1).applyQuaternion(c.q);
-  yaw = tyaw = Math.atan2(-d.x, -d.z); pitch = tpitch = Math.asin(THREE.MathUtils.clamp(d.y, -1, 1)) * 0.5;
+  yaw = myaw = tyaw = Math.atan2(-d.x, -d.z); pitch = mpitch = tpitch = Math.asin(THREE.MathUtils.clamp(d.y, -1, 1)) * 0.5;
   fov = FOV0; settle(true); vf = vs = 0;
 }
 function setView(v, instant) {
   if (!instant) trans = { t: 0, p0: camera.position.clone(), q0: camera.quaternion.clone() };
-  if (v === 'top') { mode = 'top'; TOP.th = TOP.tth = Math.PI - 0.45; TOP.ph = TOP.tph = 0.62; fov = FOV0; cut.constant = TOP.cutY; }
+  if (v === 'top') { mode = 'top'; TOP.th = TOP.mth = TOP.tth = Math.PI - 0.45; TOP.ph = TOP.mph = TOP.tph = 0.62; fov = FOV0; cut.constant = TOP.cutY; }
   else { mode = 'walk'; cut.constant = 1e4; goTo(v); }
   document.body.classList.toggle('top', mode === 'top');
   document.querySelectorAll('#views button').forEach(b => b.classList.toggle('on', b.dataset.view === v));
@@ -281,7 +288,7 @@ function runTest() {
   const box = Object.assign(document.createElement('div'), { id: 'test' });
   box.style.cssText = 'position:fixed;left:12px;top:calc(12px + env(safe-area-inset-top));color:#fff;background:rgba(20,24,28,.7);padding:8px 12px;border-radius:10px;font:13px/1.4 -apple-system,system-ui;white-space:pre';
   document.body.appendChild(box);
-  setView('outside', true); pos.set(2.5, pos.y, -8); yaw = tyaw = Math.PI; pitch = tpitch = 0; settle(true);
+  setView('outside', true); pos.set(2.5, pos.y, -8); yaw = myaw = tyaw = Math.PI; pitch = mpitch = tpitch = 0; settle(true);
   const t0 = performance.now(); let phase = 0;
   const tick = setInterval(() => {
     const t = (performance.now() - t0) / 1000;
@@ -294,18 +301,27 @@ function runTest() {
       const p95 = f[Math.floor(f.length * 0.95)], slow = f.filter(x => x > 33.4).length;
       box.textContent = `RESULT  ${quality} model  ${renderer.getPixelRatio()}x\navg ${avg.toFixed(1)} fps\n95% of frames under ${p95.toFixed(1)} ms\nslow frames (>33 ms): ${slow} of ${f.length}\n${innerWidth}×${innerHeight}`;
       window.__viewer.result = { avg, p95, slow, n: f.length };
+      // ?test&report: also send the numbers to the serving machine (python http.server logs the request line), so the
+      // Mac reads the phone result without a screenshot. Only frame stats, nothing else.
+      if (params.has('report')) fetch(`__result?avg=${avg.toFixed(1)}&p95=${p95.toFixed(1)}&slow=${slow}&n=${f.length}&q=${quality}&pr=${renderer.getPixelRatio()}&w=${innerWidth}&h=${innerHeight}`).catch(() => {});
     }
   }, 100);
   frames.length = 0; window.__recording = true;
 }
 
 // ---- loop ----
-let last = performance.now(), boost = 1, vf = 0, vs = 0, sdt = 1 / 60;
+let last = performance.now(), boost = 1, vf = 0, vs = 0;
+const LOOK_K = 32;                                                // per easing stage, 1/s
+const LK = { yaw: NaN, pitch: NaN, th: NaN, ph: NaN, ty: 0, tp: 0, tth: 0, tph: 0 };   // last frame's look state (NaN = first frame resets)
+// exact first-order lag over dt for a target ramping linearly from a to b (b - s/k is the steady trailing point)
+function follow(y, a, b, dt) { if (dt <= 0) return y; const s = (b - a) / dt, e = Math.exp(-LOOK_K * dt); return b - s / LOOK_K + (y - a + s / LOOK_K) * e; }
 addEventListener('resize', () => { camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix(); renderer.setSize(innerWidth, innerHeight); });
-renderer.setAnimationLoop(now => {
+function frame(now) {
   if (window.__recording) frames.push(now - last);
-  const raw = Math.min((now - last) / 1000, 0.05); last = now;
-  sdt += (raw - sdt) * 0.2; const dt = sdt;            // smooth timer noise so steps are even
+  // REAL elapsed time for every step (look, turn, walk). A smoothed timer lags the true frame interval, so after a
+  // dropped frame the camera under-moves, then over-moves: that was the look/walk judder (tests/look-check.mjs).
+  // Clamped to 0..50 ms: never negative (a negative dt made the exp easing diverge), no jump after a stall.
+  const dt = Math.max(0, Math.min((now - last) / 1000, 0.05)); last = now;
   let w = hold || -joy.y, st = joy.x;                    // joystick: up = forward, sideways = step sideways
   if (keys.has('KeyW') || keys.has('ArrowUp')) w = 1;
   if (keys.has('KeyS') || keys.has('ArrowDown')) w = -1;
@@ -318,9 +334,17 @@ renderer.setAnimationLoop(now => {
     const sy = Math.sin(yaw), cy = Math.cos(yaw);
     move((-sy * vf + cy * vs) * dt, (-cy * vf - sy * vs) * dt); settle(false, dt);
   } else if (!w && !st) vf = vs = 0;
-  const kl = 1 - Math.exp(-dt * 16);                        // look eases toward the finger
-  yaw += (tyaw - yaw) * kl; pitch += (tpitch - pitch) * kl;
-  TOP.th += (TOP.tth - TOP.th) * kl; TOP.ph += (TOP.tph - TOP.ph) * kl;
+  // Look follows the finger through TWO easing stages (rate 32 each = the old ~62 ms lag), each solved EXACTLY for a
+  // target that ramps from last frame's value to this frame's over dt. Touch samples (60-120 Hz) arrive in a burst
+  // at frame time; easing toward the new target as if it had been there the whole frame overshot after every long
+  // frame. The ramp solution is exact for any frame length (tests/look-check.mjs: speed CV < 5%, no back-steps).
+  if (yaw !== LK.yaw || pitch !== LK.pitch) { LK.ty = tyaw; LK.tp = tpitch; }            // snapped between frames (view change, hooks)
+  if (TOP.th !== LK.th || TOP.ph !== LK.ph) { LK.tth = TOP.tth; LK.tph = TOP.tph; }
+  let m0 = myaw; myaw = follow(myaw, LK.ty, tyaw, dt); yaw = follow(yaw, m0, myaw, dt);
+  m0 = mpitch; mpitch = follow(mpitch, LK.tp, tpitch, dt); pitch = follow(pitch, m0, mpitch, dt);
+  m0 = TOP.mth; TOP.mth = follow(TOP.mth, LK.tth, TOP.tth, dt); TOP.th = follow(TOP.th, m0, TOP.mth, dt);
+  m0 = TOP.mph; TOP.mph = follow(TOP.mph, LK.tph, TOP.tph, dt); TOP.ph = follow(TOP.ph, m0, TOP.mph, dt);
+  LK.ty = tyaw; LK.tp = tpitch; LK.tth = TOP.tth; LK.tph = TOP.tph; LK.yaw = yaw; LK.pitch = pitch; LK.th = TOP.th; LK.ph = TOP.ph;
   const inside = mode === 'walk' && pos.x > ROOM.x0 && pos.x < ROOM.x1 && pos.z > ROOM.z0 && pos.z < ROOM.z1 ? 1 : 0;
   const tb = mode === 'top' ? 1.35 : 1 + (INSIDE_BOOST - 1) * inside;
   if (Math.abs(boost - tb) > 0.002) { boost += (tb - boost) * Math.min(1, dt * 3); renderer.toneMappingExposure = EXPO * boost; }
@@ -345,7 +369,8 @@ renderer.setAnimationLoop(now => {
     renderer.render(scene, camera);
     scene.overrideMaterial = null; camera.layers.enable(1); scene.background = bg;
   }
-});
+}
+renderer.setAnimationLoop(now => frame(now));   // real device loop; tests can take over with __viewer.manual()
 </script>
 </body>
 </html>
