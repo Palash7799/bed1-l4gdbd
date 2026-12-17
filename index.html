@@ -132,7 +132,8 @@ fetch('./assets/lightmaps.json').then(r => r.json()).then(scales => {
     window.__viewer = { ready: true, quality, cams: Object.keys(cams), meshes: walkable.length + solid.length,
       state: () => ({ x: +pos.x.toFixed(2), y: +pos.y.toFixed(2), z: +pos.z.toFixed(2), yaw: +yaw.toFixed(2), boost: +boost.toFixed(2) }),
       set: (x, z, y_aw) => { pos.set(x, pos.y, z); if (y_aw !== undefined) yaw = tyaw = y_aw; settle(true); },
-      look: (p) => { pitch = tpitch = p; }, view: v => setView(v), mode: () => mode };
+      look: (p) => { pitch = tpitch = p; }, view: v => setView(v), mode: () => mode,
+      step: (fwd, side, dt = 1 / 60) => { const sy = Math.sin(yaw), cy = Math.cos(yaw); move((-sy * fwd + cy * side) * dt, (-cy * fwd - sy * side) * dt); settle(false, dt); } };   // test hook: one walking frame
   }, e => { if (e.total) document.getElementById('loadb').style.width = Math.max(2, e.loaded / e.total * 100) + '%'; },
      err => { document.getElementById('loadt').textContent = 'Could not load the model.'; console.error(err); });
 });
@@ -190,27 +191,45 @@ function buildFurnGrid() {
 }
 const furnAt = (x, z) => { const gx = Math.floor((x - FG.x0) / FG.c), gz = Math.floor((z - FG.z0) / FG.c);
   return gx >= 0 && gz >= 0 && gx < FG.nx && gz < FG.nz && FG.cells[gz * FG.nx + gx] === 1; };
-const _o = new THREE.Vector3();
-function blocked(dir, dist) {
-  const r = dist + RADIUS;
-  if (furnAt(pos.x + dir.x * r, pos.z + dir.z * r) || furnAt(pos.x + dir.x * r * 0.5, pos.z + dir.z * r * 0.5)) return true;
-  for (const h of [0.55, 1.2]) {                              // walls/rails: knee clears the 0.2 m steps, chest catches rails
-    ray.set(_o.set(pos.x, pos.y - EYE + h, pos.z), dir); ray.far = r;
-    if (ray.intersectObjects(solid, false).length) return true;
-  }
-  return false;
-}
-function move(dx, dz) {
-  const d = Math.hypot(dx, dz); if (d < 1e-6) return;
-  const dir = new THREE.Vector3(dx / d, 0, dz / d);
-  if (blocked(dir, d)) {                                       // slide along walls instead of stopping dead
-    for (const axis of [new THREE.Vector3(Math.sign(dir.x), 0, 0), new THREE.Vector3(0, 0, Math.sign(dir.z))]) {
-      const part = Math.abs(axis.x ? dir.x : dir.z) * d;
-      if (part > 1e-4 && !blocked(axis, part)) { pos.addScaledVector(axis, part); break; }
+const _o = new THREE.Vector3(), _n = new THREE.Vector3(), _d = new THREE.Vector3();
+// nearest obstacle along dir within 'far' (walls by ray at knee + chest height, furniture by footprint grid): { t, n } or null
+function hitAlong(dir, far) {
+  let best = null;
+  for (const h of [0.55, 1.2]) {                              // knee clears the 0.2 m steps, chest catches rails
+    ray.set(_o.set(pos.x, pos.y - EYE + h, pos.z), dir); ray.far = far;
+    const hit = ray.intersectObjects(solid, false)[0];
+    if (hit && (!best || hit.distance < best.t)) {
+      _n.copy(hit.face.normal).transformDirection(hit.object.matrixWorld); _n.y = 0;
+      if (_n.lengthSq() < 1e-6) _n.copy(dir).negate(); _n.normalize(); if (_n.dot(dir) > 0) _n.negate();
+      best = { t: hit.distance, n: _n.clone() };
     }
-  } else pos.addScaledVector(dir, d);
-  const f = floorUnder(pos.x, pos.z, pos.y - EYE + 0.6);
-  if (f !== null && f > pos.y - EYE + 0.45) pos.addScaledVector(dir, -d);   // too tall to step onto
+  }
+  if (!furnAt(pos.x, pos.z)) for (let t = 0.1; t <= far; t += 0.1) if (furnAt(pos.x + dir.x * t, pos.z + dir.z * t)) {
+    if (!best || t < best.t) {                                 // furniture: wall normal from which side of the cell we came
+      const ax = Math.abs(dir.x) > Math.abs(dir.z);
+      best = { t, n: new THREE.Vector3(ax ? -Math.sign(dir.x) : 0, 0, ax ? 0 : -Math.sign(dir.z)) };
+    }
+    break;
+  }
+  return best;
+}
+// walk with wall sliding: go up to the wall, then glide along it (no stop/slide flip-flop = no shudder at corners)
+function move(dx, dz) {
+  let d = Math.hypot(dx, dz); if (d < 1e-6) return;
+  _d.set(dx / d, 0, dz / d);
+  for (let k = 0; k < 2 && d > 1e-5; k++) {
+    const hit = hitAlong(_d, d + RADIUS);
+    const go = hit ? Math.max(0, Math.min(d, hit.t - RADIUS)) : d;
+    const nx = pos.x + _d.x * go, nz = pos.z + _d.z * go;
+    const f = floorUnder(nx, nz, pos.y - EYE + 0.6);
+    if (f !== null && f > pos.y - EYE + 0.45) return;          // too tall to step onto
+    pos.x = nx; pos.z = nz;
+    if (!hit) return;
+    d -= go;                                                   // the rest slides along the wall
+    _d.addScaledVector(hit.n, -_d.dot(hit.n)); _d.y = 0;
+    const l = _d.length(); if (l < 1e-3) return;
+    d *= l; _d.divideScalar(l);
+  }
 }
 
 // ---- input ----
